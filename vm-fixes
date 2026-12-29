@@ -1,0 +1,333 @@
+#!/usr/bin/python3
+"""Reproduce the Omarchy fixes for VMware Fusion on Apple silicon."""
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+from pathlib import Path
+
+import autofit
+
+ROOT = Path(__file__).resolve().parent
+HOME = Path.home()
+FILES = ROOT / 'files'
+USER_UNITS = HOME / '.config/systemd/user'
+RESCUE = {
+    HOME / '.local/bin/quickshell': FILES / 'quickshell',
+    USER_UNITS / 'owed.service.d/vmware.conf': FILES / 'vmware.conf',
+}
+STOCK = '0.57.2-12.1'
+PATCHED = '0.57.2-12.2'
+AQUAMARINE = '0.16.0-1.4'
+STOCK_SHA256 = '0ef1669a9f27bfe4c27aeffd1ff583ae989bc7ec256c8b728df0bc6399d8ea4c'
+
+
+def run(*args, **options):
+    return sp.run(args, check=True, **options)
+
+
+def root(reason, program, *args):
+    cmd = [f'/usr/bin/{program}', *map(str, args)]
+    print('+', *cmd, flush=True)
+    if sys.stdin.isatty():
+        run('sudo', *cmd)
+    else:
+        # Omarchy's shell supplies the polkit agent. Bootstrap from a TTY if down.
+        if program == 'pacman':
+            cmd.insert(1, '--noconfirm')
+        run('omarchy-shell', '-q', 'omarchy.polkit', 'expect', ' '.join(cmd), reason)
+        run('pkexec', *cmd)
+
+
+def version(package):
+    result = sp.run(['pacman', '-Q', package], check=False, text=True, capture_output=True)
+    return result.stdout.strip().partition(' ')[2] or None
+
+
+def require_guest():
+    if os.geteuid() == 0:
+        sys.exit('Run as your desktop user, not root. Only package/service steps elevate.')
+    vm = sp.run(['systemd-detect-virt', '--vm'], capture_output=True, text=True, check=False)
+    if vm.stdout.strip() != 'vmware' or platform.machine() != 'aarch64' or not version('omarchy'):
+        sys.exit('Expected an aarch64 Omarchy guest under VMware Fusion.')
+
+
+def different(path, content):
+    """True for a new path, False for identical data; never clobber custom files."""
+    if path.is_symlink() or (path.exists() and path.read_bytes() != content):
+        sys.exit(f'Refusing to overwrite or remove {path}. Review and move it aside first.')
+    return not path.exists()
+
+
+def install(path, content, mode=0o644):
+    if not different(path, content):
+        if mode == 0o755 and not os.access(path, os.X_OK):
+            sys.exit(f'{path} exists but is not executable.')
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('xb') as output:
+        output.write(content)
+    path.chmod(mode)
+    print(f'Installed {path}')
+    return True
+
+
+def vmwgfx_active():
+    return any(
+        link.resolve().name == 'vmwgfx'
+        for link in Path('/sys/class/drm').glob('card[0-9]*/device/driver')
+    )
+
+
+def check():
+    for name in ('omarchy', 'hyprland', 'aquamarine', 'open-vm-tools', 'vulkan-swrast'):
+        print(name, version(name) or 'not installed')
+    for path in RESCUE:
+        if path.exists():
+            print('Check software override:', path)
+    print('VMware graphics driver:', 'vmwgfx' if vmwgfx_active() else 'not detected')
+    print('Quickshell:', shutil.which('quickshell'))
+    print('Vulkan ICDs:', *(p.name for p in Path('/usr/share/vulkan/icd.d').glob('*.json')))
+    if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
+        print('No Hyprland session in this terminal. Run check again on the desktop.')
+        return
+    instances = json.loads(sp.check_output(['hyprctl', '-j', 'instances']))
+    for instance in instances:
+        if instance['instance'] == os.environ['HYPRLAND_INSTANCE_SIGNATURE']:
+            exe = Path(f'/proc/{instance["pid"]}/exe')
+            if not exe.samefile('/usr/bin/Hyprland'):
+                print('Running Hyprland differs from disk. A fresh login is needed.')
+    for cmd in (
+        ['omarchy-hw-software-rendering', '--print'],
+        ['omarchy-shell', 'shell', 'desktopReady'],
+        ['systemctl', 'is-active', 'vmtoolsd.service'],
+        ['systemctl', '--user', 'is-active', 'vmware-autofit.service'],
+        ['pactl', 'list', 'short', 'sinks'],
+    ):
+        print('+', *cmd, flush=True)
+        if shutil.which(cmd[0]):
+            sp.run(cmd, check=False, timeout=10)
+    if shutil.which('vmwgfxctrl'):
+        monitors, targets = autofit.plan()
+        for name, m in monitors.items():
+            actual = tuple(m[k] for k in ('width', 'height', 'x', 'y'))
+            print(f'{name} at {m["scale"]}x: current {actual}, target {targets.get(name)}')
+
+
+def probe():
+    # Test a real client, not just the compositor's own renderer.
+    env = dict(
+        os.environ,
+        QT_QPA_PLATFORM='wayland',
+        QSG_RHI_BACKEND='opengl',
+        QSG_INFO='1',
+        QT_FORCE_STDERR_LOGGING='1',
+        QT_LOGGING_TO_CONSOLE='1',
+    )
+    for key in ('LIBGL_ALWAYS_SOFTWARE', 'QT_QUICK_BACKEND'):
+        env.pop(key, None)
+    result = sp.run(
+        ['qml6', FILES / 'probe.qml'],
+        env=env,
+        text=True,
+        check=False,
+        stdout=sp.PIPE,
+        stderr=sp.STDOUT,
+        timeout=10,
+    )
+    print(result.stdout, end='')
+    frames = re.search(r'Presented frames: (\d+)', result.stdout)
+    if result.returncode or 'SVGA3D' not in result.stdout or not frames or int(frames[1]) < 5:
+        sys.exit('Accelerated Wayland rendering not confirmed. Inspect the output above.')
+
+
+def rescue():
+    for path, source in RESCUE.items():
+        different(path, source.read_bytes())
+    for path, source in RESCUE.items():
+        install(path, source.read_bytes(), 0o755 if path.name == 'quickshell' else 0o644)
+    run('systemctl', '--user', 'daemon-reload')
+    if os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
+        if sp.run(['omarchy-shell', 'shell', 'ping'], check=False).returncode:
+            run(
+                'hyprctl',
+                'dispatch',
+                'hl.dsp.exec_cmd("env LIBGL_ALWAYS_SOFTWARE=1 omarchy-launch-shell")',
+            )
+        run('systemctl', '--user', 'restart', 'owed.service')
+    print('Temporary CPU rendering configured. Check the shell before continuing.')
+
+
+def unrescue():
+    for path, source in RESCUE.items():
+        different(path, source.read_bytes())
+    for path in RESCUE:
+        path.unlink(missing_ok=True)
+    run('systemctl', '--user', 'daemon-reload')
+    print('Software overrides removed. Log out and back in; do not just restart the shell.')
+
+
+def build(name):
+    # Build as the user in an empty directory. Never install sibling packages (hyprpm).
+    cache = HOME / '.cache/omarchy-vm-fixes'
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache) as tmp:
+        work = Path(tmp)
+        for source in (ROOT / 'packages' / name).iterdir():
+            if source.is_file() and (
+                source.name == 'PKGBUILD' or source.suffix in {'.patch', '.service', '.pam'}
+            ):
+                shutil.copyfile(source, work / source.name)
+        info = sp.check_output(['makepkg', '--printsrcinfo'], cwd=work, text=True)
+        base = info.split('\npkgname =', 1)[0]
+        deps = re.findall(r'^\s*(?:make|check)?depends = (\S+)', base, re.MULTILINE)
+        missing = sp.run(
+            ['pacman', '-T', 'base-devel', *deps], check=False, stdout=sp.PIPE, text=True
+        )
+        if missing.returncode == 127 and missing.stdout.strip():
+            root(
+                'Install build dependencies for ' + name,
+                'pacman',
+                '-S',
+                '--asdeps',
+                '--needed',
+                *missing.stdout.splitlines(),
+            )
+        else:
+            missing.check_returncode()
+        env = dict(
+            os.environ,
+            PKGDEST=tmp,
+            PKGEXT='.pkg.tar.zst',
+            MAKEFLAGS=os.environ.get('MAKEFLAGS', '-j4'),
+        )
+        run('makepkg', '--cleanbuild', cwd=work, env=env)
+        packages = list(work.glob(f'{name}-[0-9]*-aarch64.pkg.tar.zst'))
+        if len(packages) != 1:
+            sys.exit(f'Expected one {name} package, found {packages}')
+        package = packages[0]
+        meta = sp.check_output(['pacman', '-Qp', package], text=True).strip()
+        if name == 'hyprland':
+            if (
+                meta != f'hyprland {PATCHED}'
+                or version(name) != STOCK
+                or version('aquamarine') != AQUAMARINE
+            ):
+                sys.exit('Hyprland package or installed stack changed; refusing installation.')
+        elif not meta.startswith('open-vm-tools ') or version(name):
+            sys.exit('Unexpected VMware Tools package or existing installation.')
+        root('Install locally built ' + meta, 'pacman', '-U', '--needed', package)
+
+
+def graphics():
+    current = version('hyprland')
+    if current == PATCHED:
+        print('Local Hyprland release number already installed. Verify the running session.')
+        return
+    if current != STOCK or version('aquamarine') != AQUAMARINE:
+        sys.exit('Different Hyprland/Aquamarine stack. Do not downgrade; see README.md.')
+    if not vmwgfx_active():
+        sys.exit('No active vmwgfx DRM device. Check Fusion graphics and the kernel first.')
+    # Refuse a same-version rebuild or missing rollback package.
+    stock = Path(f'/var/cache/pacman/pkg/hyprland-{STOCK}-aarch64.pkg.tar.zst')
+    signature = Path(str(stock) + '.sig')
+    if not stock.exists() or not signature.exists():
+        root('Cache stock Hyprland for rollback', 'pacman', '-Sw', 'omarchy/hyprland')
+    if hashlib.sha256(stock.read_bytes()).hexdigest() != STOCK_SHA256:
+        sys.exit('Stock package checksum mismatch. Do not install this patch.')
+    binary = sp.check_output(['bsdtar', '-xOf', stock, 'usr/bin/Hyprland'])
+    if binary != Path('/usr/bin/Hyprland').read_bytes():
+        sys.exit('Installed Hyprland differs from stock. Review local patches first.')
+    backup = HOME / '.local/state/omarchy-vm-fixes/rollback'
+    for source in (stock, signature):
+        install(backup / source.name, source.read_bytes())
+    build('hyprland')
+    print('Patched package installed. Run unrescue if needed, then log out and back in.')
+
+
+def display():
+    helper = HOME / '.local/bin/omarchy-vmware-autofit'
+    unit = USER_UNITS / 'vmware-autofit.service'
+    script = (ROOT / 'autofit.py').read_bytes()
+    service = (FILES / unit.name).read_bytes()
+    different(helper, script)
+    different(unit, service)
+    if not version('open-vm-tools'):
+        if (
+            sp.run(['pacman', '-Si', 'open-vm-tools'], check=False, capture_output=True).returncode
+            == 0
+        ):
+            root('Install VMware guest tools', 'pacman', '-S', '--needed', 'open-vm-tools')
+        else:
+            build('open-vm-tools')
+    if (
+        not shutil.which('vmwgfxctrl')
+        or not Path('/usr/lib/open-vm-tools/plugins/vmsvc/libresolutionKMS.so').is_file()
+    ):
+        sys.exit('VMware Tools lacks vmwgfxctrl or resolutionKMS. Check the package.')
+    if any(
+        sp.run(['systemctl', test, '--quiet', 'vmtoolsd.service'], check=False).returncode
+        for test in ('is-enabled', 'is-active')
+    ):
+        root('Receive Fusion resize events', 'systemctl', 'enable', '--now', 'vmtoolsd.service')
+    install(helper, script, 0o755)
+    install(unit, service)
+    run('systemctl', '--user', 'daemon-reload')
+    run('systemctl', '--user', 'enable', '--now', unit.name)
+
+
+def audio():
+    info = sp.check_output(['wpctl', 'inspect', '@DEFAULT_AUDIO_SINK@'], text=True)
+    props = dict(re.findall(r'([\w.]+) = "([^"]*)"', info))
+    name = props.get('node.name', '')
+    if (
+        not re.fullmatch(r'alsa_output\.pci-[\da-fA-F_:.]+\.analog-stereo', name)
+        or 'hda:15ad' not in props.get('alsa.components', '').lower()
+        or props.get('alsa.resolution_bits') != '16'
+    ):
+        sys.exit('Select the VMware 16-bit analog stereo output first; no settings changed.')
+    target = HOME / '.config/wireplumber/wireplumber.conf.d/90-vmware-playback.conf'
+    template = (FILES / target.name).read_text()
+    if (
+        install(target, template.replace('@SINK@', name).encode())
+        or props.get('audio.format') != 'S16LE'
+    ):
+        run('systemctl', '--user', 'restart', 'wireplumber.service')
+    print('Check S16LE and the change in pw-top ERR counters during playback.')
+
+
+def vulkan():
+    if not version('vulkan-swrast'):
+        root(
+            'Install CPU Vulkan fallback, not GPU acceleration',
+            'pacman',
+            '-S',
+            '--needed',
+            'vulkan-swrast',
+        )
+
+
+def main():
+    actions = {
+        f.__name__: f for f in (check, probe, rescue, display, audio, vulkan, graphics, unrescue)
+    }
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('actions', nargs='+', choices=actions)
+    args = parser.parse_args()
+    require_guest()
+    for action in args.actions:
+        actions[action]()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, sp.SubprocessError) as error:
+        sys.exit(str(error))

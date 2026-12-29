@@ -1,0 +1,12 @@
+#!/bin/sh
+# Temporary VMware rescue: limit CPU rendering to Omarchy's shell and covers.
+shell="${OMARCHY_PATH:-/usr/share/omarchy}/shell"
+for arg in "$@"; do
+  case "${arg}" in
+    "${shell}"|"${shell}/"*)
+      export LIBGL_ALWAYS_SOFTWARE=1
+      break
+      ;;
+  esac
+done
+exec /usr/bin/quickshell "$@"

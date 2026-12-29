@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.ruff_cache/
+packages/*/src/
+packages/*/pkg/
+packages/*/open-vm-tools/
+packages/*/*.tar.*
+packages/*/*.log
