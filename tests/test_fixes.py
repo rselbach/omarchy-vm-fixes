@@ -71,6 +71,54 @@ class LayoutTests(unittest.TestCase):
             autofit.fit()
             run.assert_not_called()
 
+    def test_moves_avoid_intermediate_overlap_when_growing_into_auto_layout(self):
+        monitors = {
+            'Virtual-1': {'name': 'Virtual-1', 'width': 3708, 'height': 2024, 'scale': 2, 'x': 0, 'y': 0},
+            'Virtual-2': {'name': 'Virtual-2', 'width': 3456, 'height': 2168, 'scale': 2, 'x': 1854, 'y': 0},
+            'Virtual-3': {'name': 'Virtual-3', 'width': 3840, 'height': 2160, 'scale': 2, 'x': 3582, 'y': 0},
+        }
+        targets = {
+            'Virtual-1': (3840, 2160, 0, 0),
+            'Virtual-2': (3456, 2168, 192, 1080),
+            'Virtual-3': (3840, 2160, 1920, 0),
+        }
+        moves = autofit._order_moves(monitors, targets)
+        state = {k: autofit._rect(v) for k, v in monitors.items()}
+        for name, w, h, x, y in moves:
+            state[name] = autofit._rect(monitors[name], w, h, x, y)
+            rects = list(state.values())
+            for i, a in enumerate(rects):
+                for b in rects[i + 1 :]:
+                    self.assertFalse(autofit._overlaps(a, b), f'overlap after {name}: {state}')
+        self.assertEqual(
+            {k: (v[0], v[1]) for k, v in state.items()},
+            {k: (v[2], v[3]) for k, v in targets.items()},
+        )
+
+    def test_moves_stage_swapped_monitors_without_overlap(self):
+        monitors = {
+            'Virtual-1': {'name': 'Virtual-1', 'width': 3840, 'height': 2160, 'scale': 2, 'x': 0, 'y': 0},
+            'Virtual-2': {'name': 'Virtual-2', 'width': 3456, 'height': 2168, 'scale': 2, 'x': 1920, 'y': 0},
+            'Virtual-3': {'name': 'Virtual-3', 'width': 3840, 'height': 2160, 'scale': 2, 'x': 192, 'y': 1084},
+        }
+        targets = {
+            'Virtual-1': (3840, 2160, 0, 0),
+            'Virtual-2': (3456, 2168, 192, 1080),
+            'Virtual-3': (3840, 2160, 1920, 0),
+        }
+        moves = autofit._order_moves(monitors, targets)
+        state = {k: autofit._rect(v) for k, v in monitors.items()}
+        for name, w, h, x, y in moves:
+            state[name] = autofit._rect(monitors[name], w, h, x, y)
+            rects = list(state.values())
+            for i, a in enumerate(rects):
+                for b in rects[i + 1 :]:
+                    self.assertFalse(autofit._overlaps(a, b), f'overlap after {name}: {state}')
+        self.assertEqual(
+            {k: (v[0], v[1]) for k, v in state.items()},
+            {k: (v[2], v[3]) for k, v in targets.items()},
+        )
+
 
 class InstallerTests(unittest.TestCase):
     def setUp(self):
