@@ -23,6 +23,11 @@ RESCUE = {
     HOME / '.local/bin/quickshell': FILES / 'quickshell',
     USER_UNITS / 'owed.service.d/vmware.conf': FILES / 'vmware.conf',
 }
+BROWSER_FLAG = '--ignore-gpu-blocklist'
+BROWSER_FLAGS = (
+    HOME / '.config/chrome-flags.conf',
+    HOME / '.config/chromium-flags.conf',
+)
 STOCK = '0.57.2-12.1'
 PATCHED = '0.57.2-12.2'
 AQUAMARINE = '0.16.0-1.4'
@@ -79,6 +84,14 @@ def install(path, content, mode=0o644):
     return True
 
 
+def has_flag(path, flag):
+    return any(
+        flag in line.split()
+        for line in path.read_text().splitlines()
+        if not line.startswith('#')
+    )
+
+
 def vmwgfx_active():
     return any(
         link.resolve().name == 'vmwgfx'
@@ -93,6 +106,12 @@ def check():
         if path.exists():
             print('Check software override:', path)
     print('VMware graphics driver:', 'vmwgfx' if vmwgfx_active() else 'not detected')
+    for path in BROWSER_FLAGS:
+        if path.is_file() and not path.is_symlink():
+            state = 'ignore-gpu-blocklist enabled' if has_flag(path, BROWSER_FLAG) else 'default'
+            print(f'{path.name}: {state}')
+        elif path.is_symlink():
+            print(f'{path.name}: symlink (unmanaged)')
     print('Quickshell:', shutil.which('quickshell'))
     print('Vulkan ICDs:', *(p.name for p in Path('/usr/share/vulkan/icd.d').glob('*.json')))
     if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
@@ -303,6 +322,28 @@ def audio():
     print('Check S16LE and the change in pw-top ERR counters during playback.')
 
 
+def browser():
+    if not vmwgfx_active():
+        sys.exit('No active vmwgfx DRM device. Check Fusion graphics and the kernel first.')
+    for path in BROWSER_FLAGS:
+        if path.is_symlink():
+            sys.exit(f'Refusing to edit symlink {path}. Review and update it manually.')
+    targets = [path for path in BROWSER_FLAGS if path.is_file()]
+    if not targets:
+        sys.exit('No ~/.config/chrome-flags.conf or ~/.config/chromium-flags.conf found.')
+    for path in targets:
+        if has_flag(path, BROWSER_FLAG):
+            continue
+        content = path.read_text()
+        separator = '' if not content or content.endswith('\n') else '\n'
+        path.write_text(f'{content}{separator}{BROWSER_FLAG}\n')
+        print(f'Updated {path}')
+    print(
+        'Fully quit Chrome/Chromium (including background processes) and relaunch; '
+        'check chrome://gpu for GaneshGL on SVGA3D.'
+    )
+
+
 def vulkan():
     if not version('vulkan-swrast'):
         root(
@@ -316,7 +357,8 @@ def vulkan():
 
 def main():
     actions = {
-        f.__name__: f for f in (check, probe, rescue, display, audio, vulkan, graphics, unrescue)
+        f.__name__: f
+        for f in (check, probe, rescue, display, audio, browser, vulkan, graphics, unrescue)
     }
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('actions', nargs='+', choices=actions)

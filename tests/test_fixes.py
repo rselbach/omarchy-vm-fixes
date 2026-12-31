@@ -215,3 +215,41 @@ class InstallerTests(unittest.TestCase):
                 self.actions['probe']()
         self.run.return_value = subprocess.CompletedProcess([], 0, 'SVGA3D\nPresented frames: 55')
         self.actions['probe']()
+
+    def test_browser_appends_flag_idempotently_and_preserves_custom_flags(self):
+        chrome = self.home / '.config/chrome-flags.conf'
+        chromium = self.home / '.config/chromium-flags.conf'
+        chrome.parent.mkdir(parents=True)
+        chrome.write_text('# --ignore-gpu-blocklist\n--ozone-platform=wayland')
+        chromium.write_text('--ozone-platform=wayland\n')
+        with patch.dict(self.actions['browser'].__globals__, {'vmwgfx_active': lambda: True}):
+            self.actions['browser']()
+            self.actions['browser']()
+        for path in (chrome, chromium):
+            text = path.read_text()
+            self.assertTrue(text.endswith('--ignore-gpu-blocklist\n'))
+            active = [
+                line for line in text.splitlines() if not line.startswith('#')
+            ]
+            self.assertIn('--ozone-platform=wayland', active)
+            self.assertEqual(
+                sum('--ignore-gpu-blocklist' in line.split() for line in active), 1
+            )
+        self.assertIn('# --ignore-gpu-blocklist', chrome.read_text().splitlines())
+
+    def test_browser_guards_vmwgfx_symlinks_and_missing_files(self):
+        chrome = self.home / '.config/chrome-flags.conf'
+        chromium = self.home / '.config/chromium-flags.conf'
+        globs = self.actions['browser'].__globals__
+        with patch.dict(globs, {'vmwgfx_active': lambda: False}):
+            with self.assertRaises(SystemExit):
+                self.actions['browser']()
+        with patch.dict(globs, {'vmwgfx_active': lambda: True}):
+            with self.assertRaises(SystemExit):
+                self.actions['browser']()
+            chrome.parent.mkdir(parents=True)
+            chrome.write_text('--ozone-platform=wayland\n')
+            chromium.symlink_to(self.home / 'missing')
+            with self.assertRaises(SystemExit):
+                self.actions['browser']()
+            self.assertEqual(chrome.read_text(), '--ozone-platform=wayland\n')

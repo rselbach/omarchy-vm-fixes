@@ -1,6 +1,6 @@
 # Omarchy on VMware Fusion (Apple silicon)
 
-Reproduce the fixes from an **aarch64 Omarchy 4.6.3** guest: accelerated Wayland clients, automatic resizing across multiple displays, stable VMware HD Audio playback and optional CPU Vulkan. This is guest-side setup, not GPU passthrough.
+Reproduce the fixes from an **aarch64 Omarchy 4.6.3** guest: accelerated Wayland clients, hardware-composited Chromium/Chrome, automatic resizing across multiple displays, stable VMware HD Audio playback and optional CPU Vulkan. This is guest-side setup, not GPU passthrough.
 
 **Using a coding agent?** Give it [PROMPT.md](PROMPT.md) from a clone inside the guest. No previous VM, package cache or chat history is required. The build recipes are included; fetching their pinned sources and installing dependencies requires network access.
 
@@ -48,6 +48,16 @@ The installer requires stock Omarchy `hyprland 0.57.2-12.1` and `aquamarine 0.16
 
 If versions differ or the original package is unavailable, **do not downgrade, bypass checksums or pin Hyprland**. Keep rescue if necessary. Test the newer build first. If still affected, obtain the matching Omarchy recipe, rebase the small VMware patch, refresh its checksum, and check plugin ABI and rollback availability before changing the installer guards. Omarchy upgrades may replace the local build.
 
+### Browser acceleration
+
+Chromium's Linux GPU blocklist disables hardware compositing on VMware `SVGA3D` (`0x15ad`), forcing single-threaded CPU compositing (`VizCompositorThread`) that bottlenecks high-DPI video playback.
+
+```sh
+./vm-fixes browser
+```
+
+This appends `--ignore-gpu-blocklist` to existing `~/.config/chrome-flags.conf` and `~/.config/chromium-flags.conf`, preserves custom flags, and refuses symlinks. Fully quit Chrome/Chromium (including any background `--no-startup-window --keep-alive-for-test` process) and relaunch so it picks up the flag. Video decoding stays on CPU (there is no VA-API driver for `vmwgfx`), while compositing and rasterization move to `GaneshGL` on `SVGA3D`.
+
 ### Optional Vulkan
 
 `./vm-fixes vulkan` installs Mesa `vulkan-swrast` (Lavapipe) for Vulkan-only clients. It is CPU rendering, not accelerated Vulkan. Fusion's virtual SVGA3D OpenGL path is separate. Do not install Apple GPU drivers to drive a VMware adapter.
@@ -60,7 +70,7 @@ hyprctl configerrors
 hyprctl plugin list
 ```
 
-Expect `desktopReady` to return `true`, no old compositor warning, and SVGA3D from the client. Resize the window and toggle multi-monitor fullscreen. Run `check` again: compare `(width, height, x, y)` for each screen. If the targets don't change, inspect `vmwgfxctrl --print-topology` and `systemctl status vmtoolsd`. If the targets change but Hyprland doesn't, check `journalctl --user -b -u vmware-autofit` and the session environment. Play audio and watch `pw-top`: the sink should use S16LE and its **ERR count should stop increasing**. Confirm by listening.
+Expect `desktopReady` to return `true`, no old compositor warning, and SVGA3D from the client. After fully restarting Chrome/Chromium, open `chrome://gpu` and confirm `Compositing: Hardware accelerated` and `Skia Backend: GaneshGL` on `SVGA3D`. Resize the window and toggle multi-monitor fullscreen. Run `check` again: compare `(width, height, x, y)` for each screen. If the targets don't change, inspect `vmwgfxctrl --print-topology` and `systemctl status vmtoolsd`. If the targets change but Hyprland doesn't, check `journalctl --user -b -u vmware-autofit` and the session environment. Play audio and watch `pw-top`: the sink should use S16LE and its **ERR count should stop increasing**. Confirm by listening.
 
 ## Recovery and removal
 
@@ -85,6 +95,8 @@ hyprctl configerrors
 rm ~/.config/wireplumber/wireplumber.conf.d/90-vmware-playback.conf
 systemctl --user restart wireplumber.service
 ```
+
+To undo the browser flag override, remove `--ignore-gpu-blocklist` from `~/.config/chrome-flags.conf` and `~/.config/chromium-flags.conf`, then fully restart Chrome/Chromium.
 
 If previously absent and no longer wanted, disable `vmtoolsd` with `sudo systemctl disable --now vmtoolsd.service` and review removal of `open-vm-tools` or `vulkan-swrast` with `omarchy pkg drop`. Don't remove a provider required by another package.
 
