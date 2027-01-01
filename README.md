@@ -44,7 +44,7 @@ On the affected stack, VMware `vmwgfx` can return a surface handle that `GEM_CLO
 ./vm-fixes unrescue      # only if you used rescue, after a successful install
 ```
 
-The installer requires stock Omarchy `hyprland 0.57.2-12.1` and `aquamarine 0.16.0-1.4`. It verifies the stock package hash and installed executable, saves the stock package and signature, and builds `0.57.2-12.2` with Omarchy's other patches intact. It installs only Hyprland, not `hyprpm`. A build takes several minutes. **Save work, log out and log back in.** A shell restart or `hyprctl reload` does not replace the compositor. Don't restart the shell between removing rescue and logging out.
+The installer requires stock Omarchy `hyprland 0.57.2-36` and `aquamarine 0.16.0-2.5`. It verifies the stock package hash and installed executable, saves the stock package and signature, and builds `0.57.2-36.1` with Omarchy's other patches intact. It installs only Hyprland, not `hyprpm`. A build takes several minutes. **Save work, log out and log back in.** A shell restart or `hyprctl reload` does not replace the compositor. Don't restart the shell between removing rescue and logging out.
 
 If versions differ or the original package is unavailable, **do not downgrade, bypass checksums or pin Hyprland**. Keep rescue if necessary. Test the newer build first. If still affected, obtain the matching Omarchy recipe, rebase the small VMware patch, refresh its checksum, and check plugin ABI and rollback availability before changing the installer guards. Omarchy upgrades may replace the local build.
 
@@ -80,7 +80,7 @@ If a login fails, use a TTY. For the original matching stack only:
 
 ```sh
 ./vm-fixes rescue
-sudo pacman -U "$HOME/.local/state/omarchy-vm-fixes/rollback/hyprland-0.57.2-12.1-aarch64.pkg.tar.zst"
+sudo pacman -U "$HOME/.local/state/omarchy-vm-fixes/rollback/hyprland-0.57.2-36-aarch64.pkg.tar.zst"
 ```
 
 Log out and back in. `unrescue` removes only matching rescue files. To undo individual user fixes, remove **only** the files you installed:
@@ -102,6 +102,6 @@ If previously absent and no longer wanted, disable `vmtoolsd` with `sudo systemc
 
 ## Sources and tests
 
-- [Omarchy recipe](https://github.com/omacom/omarchy-pkgs/tree/425b4eeabc59bfc3e56fe2a12927a928012297db/pkgbuilds/hyprland): stable hotfix release plus the VMware patch, with packaging path checks. The upstream release is 0.57.2, commit `11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947`.
+- [Omarchy recipe](https://github.com/omacom/omarchy-pkgs/tree/8dcc550373cd6ec3582a39218c200029d404ed72/pkgbuilds/hyprland): Omarchy release 0.57.2-36 plus the VMware patch, with packaging path checks. The upstream release is 0.57.2, commit `11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947`.
 - [Arch VMware Tools recipe](https://gitlab.archlinux.org/archlinux/packaging/packages/open-vm-tools/-/tree/f5855963a6a9d313b890dbdc904c1f87255f0e7a): 13.1.10, ARM enabled, GTK3 and resolutionKMS selected, optional Doxygen dependency omitted. Upstream notices are included in `packages/`.
 - `python3 -m unittest discover -s tests -v` runs offline with a temporary home and mocked service/package commands. For source verification and patch application without installation, copy either recipe directory to a temporary directory and run `makepkg -od` there as a normal user. This does not compile or install the package.

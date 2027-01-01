@@ -196,7 +196,7 @@ class InstallerTests(unittest.TestCase):
         )
 
     def test_no_downgrade_or_abi_mismatch(self):
-        for current, aq in [('0.58.0-1', '0.16.0-1.4'), ('0.57.2-12.1', '0.17.0-1')]:
+        for current, aq in [('0.58.0-1', '0.16.0-2.5'), ('0.57.2-36', '0.17.0-1')]:
             self.run.reset_mock()
             self.run.side_effect = [
                 subprocess.CompletedProcess([], 0, f'hyprland {current}'),

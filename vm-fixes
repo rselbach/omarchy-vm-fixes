@@ -28,10 +28,10 @@ BROWSER_FLAGS = (
     HOME / '.config/chrome-flags.conf',
     HOME / '.config/chromium-flags.conf',
 )
-STOCK = '0.57.2-12.1'
-PATCHED = '0.57.2-12.2'
-AQUAMARINE = '0.16.0-1.4'
-STOCK_SHA256 = '0ef1669a9f27bfe4c27aeffd1ff583ae989bc7ec256c8b728df0bc6399d8ea4c'
+STOCK = '0.57.2-36'
+PATCHED = '0.57.2-36.1'
+AQUAMARINE = '0.16.0-2.5'
+STOCK_SHA256 = 'f2ee5f22114fa5a6939fde966614759da0c209ee8261a1b7a8c8f6c71cc6d03e'
 
 
 def run(*args, **options):
